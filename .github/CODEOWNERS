@@ -1,0 +1,10 @@
+# UMH-maintained fork of danomagnum/gologix.
+#
+# This repository is a dependency of benthos-umh, which ships inside the
+# umh-core container on customer edge devices. Changes here reach
+# production the same way changes to benthos-umh do, so they get the
+# same review.
+*       @JeremyTheocharis
+
+# Governance requires CTO approval.
+/.github/CODEOWNERS     @JeremyTheocharis
