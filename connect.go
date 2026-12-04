@@ -597,45 +597,50 @@ func (client *Client) parseResponse(header *eipHeader, data *bytes.Buffer) ([]CI
 		return nil, fmt.Errorf("%s status: %v: %w", errMsg, respHeader.Status, &CIPError{
 			Code:          byte(respHeader.Status),
 			Extended:      extended,
-			RemainingPath: remainingPathSize(items[1].Rest(), extended),
+			RemainingPath: remainingPathSize(respHeader.Status, extended, items[1].Rest()),
 		})
 	}
 	return items, nil
 }
 
-// remainingPathSize extracts the Remaining Path Size byte from an unsuccessful
-// Forward Open response body (ODVA Volume 1, Table 3-5.18).
+// remainingPathSize reads the Remaining Path Size from the body of an
+// unsuccessful Forward_Open or Forward_Close response (ODVA Volume 1,
+// Tables 3-5.18 and 3-5.21). rest is the body after the additional status words.
 //
-// rest must be the unread bytes of the response item after the message router
-// response header and all additional status words. Its layout is connection
-// serial number (2 bytes), originator vendor ID (2 bytes), originator serial
-// number (4 bytes), then optionally the Remaining Path Size, then an
-// unconditional Reserved byte.
-//
-// The Remaining Path Size is only present with routing type errors, so its
-// presence is keyed off the additional status words and never inferred from the
-// body length: a non-routing refusal carries no path size byte but does carry
-// the trailing Reserved byte, which a length-based parser would misread.
-func remainingPathSize(rest []byte, extended []uint16) RemainingPath {
-	if !isRoutingError(extended) {
+// The field is only present with routing type errors, and the Reserved byte
+// after it is always present, so presence keys on the status.
+func remainingPathSize(status CIPStatus, extended []uint16, rest []byte) RemainingPath {
+	// connection serial (2), vendor ID (2), originator serial (4), path size (1), reserved (1)
+	const pathSizeOffset, bodyLen = 8, 10
+	if !isRoutingError(status, extended) || len(rest) < bodyLen {
 		return RemainingPath{}
 	}
-	if len(rest) < 9 {
-		return RemainingPath{}
-	}
-	return RemainingPath{Words: rest[8], Present: true}
+	return RemainingPath{Words: rest[pathSizeOffset], Present: true}
 }
 
-// isRoutingError reports whether the first additional status word identifies a
-// routing type error. Only routing type errors carry a Remaining Path Size in
-// an unsuccessful Forward Open response.
-func isRoutingError(extended []uint16) bool {
-	if len(extended) == 0 {
-		return false
-	}
-	switch extended[0] {
-	case 0x0311, 0x0312, 0x0315, 0x0204, 0x0205:
-		return true
+// isRoutingError reports whether a general status and its additional status
+// words are one of the routing errors in ODVA Volume 1, Table 3-5.25.
+func isRoutingError(status CIPStatus, extended []uint16) bool {
+	switch status {
+	case CIPStatus_ConnectionFailure:
+		if len(extended) == 0 {
+			return false
+		}
+		switch extended[0] {
+		case cmExtStatus_Timeout, cmExtStatus_InvalidPortID, cmExtStatus_InvalidNodeAddress, cmExtStatus_InvalidSegmentType:
+			return true
+		}
+	case CIPStatus_ResourceUnavailable, CIPStatus_PathSegmentError:
+		return len(extended) == 0
 	}
 	return false
 }
+
+// Connection Manager extended status codes that are routing errors
+// (ODVA Volume 1, Table 3-5.25).
+const (
+	cmExtStatus_Timeout            uint16 = 0x0204
+	cmExtStatus_InvalidPortID      uint16 = 0x0311
+	cmExtStatus_InvalidNodeAddress uint16 = 0x0312
+	cmExtStatus_InvalidSegmentType uint16 = 0x0315
+)

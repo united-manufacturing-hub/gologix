@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -75,89 +76,85 @@ func forwardOpenRefusalTail(pathSize *byte) []byte {
 	return tail
 }
 
-func TestParseResponseRefusalMultipleAdditionalStatusWords(t *testing.T) {
-	// A Large Forward Open refused because of the connection size reports
-	// 0x0109 followed by the controller's maximum connection size. Both words
-	// must survive, in wire order.
-	client := NewClient("127.0.0.1")
-	header, data := buildForwardOpenReply(t,
-		CIPStatus_ConnectionFailure,
-		[]uint16{0x0109, 0x0FDE},
-		forwardOpenRefusalTail(nil),
-	)
-
-	_, err := client.parseResponse(header, data)
-	if err == nil {
-		t.Fatal("expected an error for a refused forward open")
-	}
-
-	var cipErr *CIPError
-	if !errors.As(err, &cipErr) {
-		t.Fatalf("expected a *CIPError in the chain, got %T: %v", err, err)
-	}
-	if cipErr.Code != 0x01 {
-		t.Errorf("general status: got %#x, want 0x01", cipErr.Code)
-	}
-	want := []uint16{0x0109, 0x0FDE}
-	if len(cipErr.Extended) != len(want) || cipErr.Extended[0] != want[0] || cipErr.Extended[1] != want[1] {
-		t.Errorf("additional status words: got %#04x, want %#04x (wire order)", cipErr.Extended, want)
-	}
-}
-
-func TestParseResponseRoutingErrorCarriesRemainingPathSize(t *testing.T) {
-	// Routing type errors carry a Remaining Path Size after the originator
-	// serial number. Presence is keyed off the additional status, not the
-	// body length.
-	client := NewClient("127.0.0.1")
+func TestParseResponseRefusal(t *testing.T) {
 	pathSize := byte(7)
-	header, data := buildForwardOpenReply(t,
-		CIPStatus_ConnectionFailure,
-		[]uint16{0x0312}, // routing type error: invalid segment type
-		forwardOpenRefusalTail(&pathSize),
-	)
+	tests := []struct {
+		name       string
+		status     CIPStatus
+		additional []uint16
+		tail       []byte
+		want       CIPError
+	}{
+		{
+			// A Large Forward Open refused for its size reports 0x0109 followed
+			// by the controller's maximum connection size (Table 3-5.29).
+			name:       "every additional status word in wire order",
+			status:     CIPStatus_ConnectionFailure,
+			additional: []uint16{0x0109, 0x0FDE},
+			tail:       forwardOpenRefusalTail(nil),
+			want:       CIPError{Code: 0x01, Extended: []uint16{0x0109, 0x0FDE}},
+		},
+		{
+			name:       "routing error carries the remaining path size",
+			status:     CIPStatus_ConnectionFailure,
+			additional: []uint16{cmExtStatus_InvalidNodeAddress},
+			tail:       forwardOpenRefusalTail(&pathSize),
+			want: CIPError{
+				Code:          0x01,
+				Extended:      []uint16{cmExtStatus_InvalidNodeAddress},
+				RemainingPath: RemainingPath{Words: 7, Present: true},
+			},
+		},
+		{
+			name:   "router resource error without additional status carries the remaining path size",
+			status: CIPStatus_ResourceUnavailable,
+			tail:   forwardOpenRefusalTail(&pathSize),
+			want: CIPError{
+				Code:          0x02,
+				Extended:      []uint16{},
+				RemainingPath: RemainingPath{Words: 7, Present: true},
+			},
+		},
+		{
+			// The trailing byte is the unconditional Reserved byte, not a path size.
+			name:       "non-routing refusal has no remaining path size",
+			status:     CIPStatus_ConnectionFailure,
+			additional: []uint16{0x0109},
+			tail:       forwardOpenRefusalTail(nil),
+			want:       CIPError{Code: 0x01, Extended: []uint16{0x0109}},
+		},
+		{
+			// Extended codes are unique to their general status (Appendix B).
+			name:       "routing extended code under another general status has no remaining path size",
+			status:     CIPStatus_PrivilegeViolation,
+			additional: []uint16{cmExtStatus_InvalidNodeAddress},
+			tail:       forwardOpenRefusalTail(&pathSize),
+			want:       CIPError{Code: 0x0F, Extended: []uint16{cmExtStatus_InvalidNodeAddress}},
+		},
+		{
+			// A routing error whose body omits the field must not read Reserved as it.
+			name:       "routing error with the field omitted has no remaining path size",
+			status:     CIPStatus_ConnectionFailure,
+			additional: []uint16{cmExtStatus_InvalidPortID},
+			tail:       forwardOpenRefusalTail(nil),
+			want:       CIPError{Code: 0x01, Extended: []uint16{cmExtStatus_InvalidPortID}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := NewClient("127.0.0.1")
+			header, data := buildForwardOpenReply(t, tt.status, tt.additional, tt.tail)
 
-	_, err := client.parseResponse(header, data)
-	if err == nil {
-		t.Fatal("expected an error for a refused forward open")
-	}
+			_, err := client.parseResponse(header, data)
 
-	var cipErr *CIPError
-	if !errors.As(err, &cipErr) {
-		t.Fatalf("expected a *CIPError in the chain, got %T: %v", err, err)
-	}
-	if cipErr.Code != 0x01 {
-		t.Errorf("general status: got %#x, want 0x01", cipErr.Code)
-	}
-	if !cipErr.RemainingPath.Present {
-		t.Fatalf("routing type error should carry a Remaining Path Size: %+v", cipErr)
-	}
-	if cipErr.RemainingPath.Words != 7 {
-		t.Errorf("remaining path size: got %d, want 7", cipErr.RemainingPath.Words)
-	}
-}
-
-func TestParseResponseNonRoutingRefusalReservedNotPathSize(t *testing.T) {
-	// A non-routing refusal has no Remaining Path Size but still carries the
-	// unconditional Reserved byte. That byte must not be read as a path size,
-	// which is what a parser inferring presence from the body length would do.
-	client := NewClient("127.0.0.1")
-	header, data := buildForwardOpenReply(t,
-		CIPStatus_ConnectionFailure,
-		[]uint16{0x0109}, // not a routing type error
-		forwardOpenRefusalTail(nil),
-	)
-
-	_, err := client.parseResponse(header, data)
-	if err == nil {
-		t.Fatal("expected an error for a refused forward open")
-	}
-
-	var cipErr *CIPError
-	if !errors.As(err, &cipErr) {
-		t.Fatalf("expected a *CIPError in the chain, got %T: %v", err, err)
-	}
-	if cipErr.RemainingPath != (RemainingPath{}) {
-		t.Errorf("non-routing refusal must not report a Remaining Path Size (the trailing byte is Reserved), got %+v", cipErr.RemainingPath)
+			var got *CIPError
+			if !errors.As(err, &got) {
+				t.Fatalf("expected a *CIPError in the chain, got %T: %v", err, err)
+			}
+			if !reflect.DeepEqual(*got, tt.want) {
+				t.Errorf("got %+v, want %+v", *got, tt.want)
+			}
+		})
 	}
 }
 
@@ -209,7 +206,7 @@ func TestParseResponseRefusalMessageKeepsPinnedPrefix(t *testing.T) {
 	client := NewClient("127.0.0.1")
 	header, data := buildForwardOpenReply(t,
 		CIPStatus_ConnectionFailure,
-		[]uint16{0x0312},
+		[]uint16{0x0109},
 		forwardOpenRefusalTail(nil),
 	)
 
@@ -221,10 +218,10 @@ func TestParseResponseRefusalMessageKeepsPinnedPrefix(t *testing.T) {
 	if !strings.Contains(err.Error(), "bad status on response status: Connection failure") {
 		t.Errorf("message must keep the pinned prefix verbatim, got: %q", err.Error())
 	}
-	// ...followed by the richer CIPError detail, still recoverable
-	var cipErr *CIPError
-	if !errors.As(err, &cipErr) {
-		t.Fatalf("expected a *CIPError in the chain, got %T: %v", err, err)
+	// ...followed by the richer CIPError detail
+	want := "bad status on response status: Connection failure - A connection related service failed along the connection path.: general status 0x01 (connection failure), additional status 0x0109"
+	if err.Error() != want {
+		t.Errorf("got %q, want %q", err.Error(), want)
 	}
 }
 
@@ -262,7 +259,7 @@ func TestParseResponseTruncatedAdditionalStatusErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for a truncated response")
 	}
-	if want := "additional status word 1"; !bytes.Contains([]byte(err.Error()), []byte(want)) {
+	if want := "additional status word 1"; !strings.Contains(err.Error(), want) {
 		t.Errorf("error should name the truncated word, got: %v", err)
 	}
 }
