@@ -1,0 +1,29 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "commitMessagePrefix": "[renovate]chore(deps):",
+  "enabledManagers": ["github-actions"],
+  "labels": ["dependencies"],
+  "minimumReleaseAge": "7 days",
+  "timezone": "Europe/Berlin",
+  "schedule": ["* * * * 0"],
+  "separateMajorMinor": false,
+  "packageRules": [
+    {
+      "description": "Go dependencies are deliberately not managed here. This is a fork; its Go module graph should track upstream danomagnum/gologix so that diffing the two shows only UMH changes. Bumping a Go dependency here would be a divergence nobody asked for.",
+      "matchManagers": ["gomod"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "github-actions major updates",
+      "enabled": true
+    }
+  ]
+}
