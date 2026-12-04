@@ -1,29 +1,38 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
-  "commitMessagePrefix": "[renovate]chore(deps):",
-  "enabledManagers": ["github-actions"],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "enabledManagers": ["gomod", "github-actions"],
   "labels": ["dependencies"],
+  "commitMessagePrefix": "[renovate]chore(deps):",
+  "postUpdateOptions": ["gomodTidy", "gomodUpdateImportPaths"],
   "minimumReleaseAge": "7 days",
   "timezone": "Europe/Berlin",
   "schedule": ["* * * * 0"],
   "separateMajorMinor": false,
+  "fetchChangeLogs": "off",
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "prConcurrentLimit": 5
+  },
   "packageRules": [
     {
-      "description": "Go dependencies are deliberately not managed here. This is a fork; its Go module graph should track upstream danomagnum/gologix so that diffing the two shows only UMH changes. Bumping a Go dependency here would be a divergence nobody asked for.",
+      "description": "Routine Go updates are off on purpose. This is a fork of danomagnum/gologix and its module graph should track upstream, so that diffing the two shows only UMH changes. gomod stays in enabledManagers rather than being left out of it, because enabledManagers is an allowlist and an omission is invisible: a later reader cannot tell a deliberate choice from a forgotten one. This rule is the deliberate choice, written down. A CVE still gets a pull request, see vulnerabilityAlerts.",
       "matchManagers": ["gomod"],
       "enabled": false
     },
     {
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
-      "enabled": false
+      "groupName": "github-actions",
+      "groupSlug": "github-actions",
+      "prConcurrentLimit": 1
     },
     {
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["major"],
       "groupName": "github-actions major updates",
-      "enabled": true
+      "groupSlug": "github-actions-major",
+      "prConcurrentLimit": 1
     }
   ]
 }
