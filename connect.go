@@ -147,6 +147,10 @@ func (client *Client) Connect() error {
 		}
 		err = client.forwardOpen(item)
 		if err != nil {
+			if !isConnectionSizeRefusal(err) {
+				client.Logger.Error("large forward open refused", slog.Any("err", err))
+				return err
+			}
 			client.Logger.Warn("Large forward open failed. Not all devices support this.  Falling back to standard forward open", slog.Any("err", err))
 			client.ConnectionSize = connSizeStandardDefault
 		}
@@ -644,3 +648,28 @@ const (
 	cmExtStatus_InvalidNodeAddress uint16 = 0x0312
 	cmExtStatus_InvalidSegmentType uint16 = 0x0315
 )
+
+// Connection Manager extended status code for an invalid connection size
+// (ODVA Volume 1, Table 3-5.25). The controller may follow it with its own
+// maximum connection size as a parameter word.
+const cmExtStatus_InvalidConnectionSize uint16 = 0x0109
+
+// isConnectionSizeRefusal reports whether a Large Forward Open refusal is
+// about the connection size: either extended status 0x0109 (invalid connection
+// size) or general status 0x08 (service not supported — the controller does
+// not implement the optional Large Forward Open, ODVA Volume 1 Table 3-5.7).
+// Only these demote the client to the standard connection size; any other
+// failure — transport, timeout or an unrelated refusal — ends the connect
+// with the error it produced.
+func isConnectionSizeRefusal(err error) bool {
+	var cipErr *CIPError
+	if !errors.As(err, &cipErr) {
+		return false
+	}
+	if cipErr.Code == byte(CIPStatus_ServiceNotSupported) {
+		return true
+	}
+	// The first additional status word is the extended error code; any words
+	// after it (e.g. the controller's maximum connection size) are parameters.
+	return len(cipErr.Extended) > 0 && cipErr.Extended[0] == cmExtStatus_InvalidConnectionSize
+}
