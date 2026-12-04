@@ -3,70 +3,109 @@ package gologix
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Represents a CIP error.
 type CIPError struct {
-	Code     byte
-	Extended uint16
+	// Code is the general status code from the CIP message router response.
+	Code byte
+	// Extended holds the additional status words carried by the response, in
+	// wire order. The first word is the primary extended error code; any words
+	// after it are its parameters (e.g. 0x0109 may be followed by the
+	// controller's maximum connection size).
+	Extended []uint16
+	// RemainingPath holds the Remaining Path Size from an unsuccessful
+	// Forward Open response, when the response carried one. The field is only
+	// present with routing type errors; check Present before using Words.
+	RemainingPath RemainingPath
+}
+
+// RemainingPath is the Remaining Path Size field of an unsuccessful Forward
+// Open response (ODVA Volume 1, Table 3-5.18).
+type RemainingPath struct {
+	// Words is the Remaining Path Size value, in 16-bit words.
+	Words byte
+	// Present reports whether the response actually carried the field.
+	Present bool
 }
 
 func (err *CIPError) Error() string {
-	ec := fmt.Sprintf("error %X%X: ", err.Code, err.Extended)
+	// The first additional status word is the primary extended error code.
+	// Keep it in the prefix the way the old single-word version did.
+	var ext uint16
+	if len(err.Extended) > 0 {
+		ext = err.Extended[0]
+	}
+	ec := fmt.Sprintf("error %X%X: ", err.Code, ext)
+	desc := ""
 	switch err.Code {
 	case 0x00:
-		return ec + " no error?  This shouldn't happen :/"
+		desc = " no error?  This shouldn't happen :/"
 	case 0x01:
-		return ec + " connection failure"
+		desc = " connection failure"
 	case 0x02:
-		return ec + " resource unavailable"
+		desc = " resource unavailable"
 	case 0x03:
-		return ec + " bad parameter, size > 12 or size greater than size of element."
+		desc = " bad parameter, size > 12 or size greater than size of element."
 	case 0x04:
-		return ec + " a syntax error was detected decoding the request path"
+		desc = " a syntax error was detected decoding the request path"
 	case 0x05:
-		return ec + " request path destination unknown: probably instance number is not present"
+		desc = " request path destination unknown: probably instance number is not present"
 	case 0x06:
-		return ec + " insufficient packet space: not enough room in the response buffer for all the data"
+		desc = " insufficient packet space: not enough room in the response buffer for all the data"
 	case 0x07:
-		return ec + " connection lost"
+		desc = " connection lost"
 	case 0x08:
-		return ec + " service is not supported for the object/instance"
+		desc = " service is not supported for the object/instance"
 	case 0x09:
-		return ec + " could not write attribute data - possibly in valid or wrong type"
+		desc = " could not write attribute data - possibly in valid or wrong type"
 	case 0x0A:
-		return ec + " attribute list error, generally attribute not supported. the status of the unsupported attribute is 0x14"
+		desc = " attribute list error, generally attribute not supported. the status of the unsupported attribute is 0x14"
 	case 0x10:
-		switch err.Extended {
+		switch ext {
 		case 0x2101:
-			return ec + " device state conflict: keyswitch position: the requestor is changing force information in HARD RUN mode"
+			desc = " device state conflict: keyswitch position: the requestor is changing force information in HARD RUN mode"
 		case 0x2802:
-			return ec + " device state conflict: safety status: the controller is in a state in which safety memory cannot be modified"
+			desc = " device state conflict: safety status: the controller is in a state in which safety memory cannot be modified"
 		}
 	case 0x13:
-		return ec + " insufficient Request Data: Data too short for expected param"
+		desc = " insufficient Request Data: Data too short for expected param"
 	case 0x16:
-		return ec + " object does not exist"
+		desc = " object does not exist"
 	case 0x1A:
-		return ec + " routing failure: request too large"
+		desc = " routing failure: request too large"
 	case 0x1B:
-		return ec + " routing failure: response too large"
+		desc = " routing failure: response too large"
 	case 0x1C:
-		return ec + " attribute list shortage: the list of attribute numbers was too few for the number of attributes parameter"
+		desc = " attribute list shortage: the list of attribute numbers was too few for the number of attributes parameter"
 	case 0x26:
-		return ec + " the request path size received was shorter or longer than expected."
+		desc = " the request path size received was shorter or longer than expected."
 	case 0xFF:
-		switch err.Extended {
+		switch ext {
 		case 0x2104:
-			return ec + "General Error: Offset is beyond end of the requested tag."
+			desc = "General Error: Offset is beyond end of the requested tag."
 		case 0x2105:
-			return ec + "General Error: Number of Elements or Byte Offset is beyond the end of the requested tag."
+			desc = "General Error: Number of Elements or Byte Offset is beyond the end of the requested tag."
 		case 0x2107:
-			return ec + "General Error: Tag type used n request does not match the target tag's data type."
+			desc = "General Error: Tag type used n request does not match the target tag's data type."
 		}
 	}
-
-	return ec + "Unknown Error"
+	if desc == "" {
+		desc = "Unknown Error"
+	}
+	msg := ec + desc
+	if len(err.Extended) > 0 {
+		words := make([]string, 0, len(err.Extended))
+		for _, w := range err.Extended {
+			words = append(words, fmt.Sprintf("0x%04X", w))
+		}
+		msg += fmt.Sprintf(" additional status: %s", strings.Join(words, " "))
+	}
+	if err.RemainingPath.Present {
+		msg += fmt.Sprintf(" remaining path size: %d words", err.RemainingPath.Words)
+	}
+	return msg
 }
 
 func newMultiError(err error) multiError {

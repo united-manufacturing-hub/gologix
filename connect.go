@@ -581,11 +581,11 @@ func (client *Client) parseResponse(header *eipHeader, data *bytes.Buffer) ([]CI
 		return nil, fmt.Errorf("error deserializing forward open response header. %w", err)
 	}
 
-	extended_status := make([]byte, respHeader.StatusLen*2)
-	if respHeader.StatusLen != 0 {
-		err = items[1].DeSerialize(&extended_status)
+	extended := make([]uint16, respHeader.StatusLen)
+	for i := range extended {
+		extended[i], err = items[1].Uint16()
 		if err != nil {
-			return nil, fmt.Errorf("error deserializing forward open response header extended status. %w", err)
+			return nil, fmt.Errorf("error deserializing additional status word %d. %w", i, err)
 		}
 	}
 	if respHeader.Status != CIPStatus_OK {
@@ -594,7 +594,48 @@ func (client *Client) parseResponse(header *eipHeader, data *bytes.Buffer) ([]CI
 			slog.Any("status", respHeader.Status),
 			slog.String("statusDesc", respHeader.Status.String()),
 		)
-		return nil, fmt.Errorf("%s status: %v", errMsg, respHeader.Status)
+		return nil, fmt.Errorf("%s status: %v: %w", errMsg, respHeader.Status, &CIPError{
+			Code:          byte(respHeader.Status),
+			Extended:      extended,
+			RemainingPath: remainingPathSize(items[1].Rest(), extended),
+		})
 	}
 	return items, nil
+}
+
+// remainingPathSize extracts the Remaining Path Size byte from an unsuccessful
+// Forward Open response body (ODVA Volume 1, Table 3-5.18).
+//
+// rest must be the unread bytes of the response item after the message router
+// response header and all additional status words. Its layout is connection
+// serial number (2 bytes), originator vendor ID (2 bytes), originator serial
+// number (4 bytes), then optionally the Remaining Path Size, then an
+// unconditional Reserved byte.
+//
+// The Remaining Path Size is only present with routing type errors, so its
+// presence is keyed off the additional status words and never inferred from the
+// body length: a non-routing refusal carries no path size byte but does carry
+// the trailing Reserved byte, which a length-based parser would misread.
+func remainingPathSize(rest []byte, extended []uint16) RemainingPath {
+	if !isRoutingError(extended) {
+		return RemainingPath{}
+	}
+	if len(rest) < 9 {
+		return RemainingPath{}
+	}
+	return RemainingPath{Words: rest[8], Present: true}
+}
+
+// isRoutingError reports whether the first additional status word identifies a
+// routing type error. Only routing type errors carry a Remaining Path Size in
+// an unsuccessful Forward Open response.
+func isRoutingError(extended []uint16) bool {
+	if len(extended) == 0 {
+		return false
+	}
+	switch extended[0] {
+	case 0x0311, 0x0312, 0x0315, 0x0204, 0x0205:
+		return true
+	}
+	return false
 }
