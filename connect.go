@@ -76,6 +76,13 @@ func (client *Client) Connect() error {
 	success := false
 	defer func() {
 		if !success {
+			// Close the socket here or it is unreachable: the caller's
+			// Disconnect refuses when connStatus is disconnected, so it never
+			// reaches its own conn.Close, and the next Connect overwrites the
+			// field. Every error return below the dial arrives here.
+			if client.conn != nil {
+				_ = client.conn.Close()
+			}
 			client.mutex.Lock()
 			client.connStatus = connectionStatusDisconnected
 			client.mutex.Unlock()

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 )
 
 // ucmmRefusal is the message router response the fake controller sends to an
@@ -29,6 +30,12 @@ type fakeController struct {
 	mu       sync.Mutex
 	requests []CIPService
 	replies  map[CIPService]*ucmmRefusal
+
+	// closed is closed once the first accepted connection has ended. The
+	// client under test never sends UnRegisterSession on a failed connect,
+	// so the only thing that ends it is the client closing its socket.
+	closed     chan struct{}
+	closedOnce sync.Once
 }
 
 func newFakeController(t *testing.T, replies map[CIPService]*ucmmRefusal) *fakeController {
@@ -37,7 +44,7 @@ func newFakeController(t *testing.T, replies map[CIPService]*ucmmRefusal) *fakeC
 	if err != nil {
 		t.Fatalf("listen tcp: %v", err)
 	}
-	f := &fakeController{ln: ln, replies: replies}
+	f := &fakeController{ln: ln, replies: replies, closed: make(chan struct{})}
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -52,7 +59,10 @@ func newFakeController(t *testing.T, replies map[CIPService]*ucmmRefusal) *fakeC
 }
 
 func (f *fakeController) handle(t *testing.T, conn net.Conn) {
-	defer conn.Close()
+	defer func() {
+		conn.Close()
+		f.closedOnce.Do(func() { close(f.closed) })
+	}()
 	for {
 		hdr := eipHeader{}
 		if err := binary.Read(conn, binary.LittleEndian, &hdr); err != nil {
@@ -248,8 +258,15 @@ func TestConnectDemotesOnlyOnConnectionSizeRefusal(t *testing.T) {
 				if client.Connected() {
 					t.Errorf("client reports connected after a refused connect")
 				}
-				// Connect leaves the socket open on failure.
-				client.DebugCloseConn()
+				// A failed Connect must close its own socket: the
+				// caller cannot, because Disconnect refuses once
+				// connStatus is disconnected and so never reaches its
+				// conn.Close, and the next Connect overwrites the field.
+				select {
+				case <-fake.closed:
+				case <-time.After(2 * time.Second):
+					t.Errorf("the controller still sees the socket open 2s after a refused connect")
+				}
 			}
 
 			if got := client.ConnectionSize; got != tc.wantSize {
